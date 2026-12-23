@@ -3,12 +3,12 @@ import pandas as pd
 import json
 import os
 import requests
-import time
 from datetime import datetime
-import google.generativeai as genai
+from google import genai
 
 # --- CONSTANTS & CONFIG ---
 DB_FILE = 'job_tracker.json'
+DEFAULT_MODEL = os.getenv('GEMINI_MODEL', 'gemini-3.5-flash-lite')
 THEME_COLORS = {
     "navy": "#0A192F",
     "slate": "#8892B0",
@@ -105,21 +105,38 @@ def save_to_db(data):
 # --- API INTEGRATIONS ---
 @st.cache_data(ttl=3600)
 def fetch_github_data(username):
-    url = f"https://api.github.com/users/{username}/repos?sort=updated"
-    try:
-        res = requests.get(url)
-        if res.status_code == 200:
-            return [{"name": r["name"], "desc": r["description"], "lang": r["language"], "url": r["html_url"]} for r in res.json()]
-    except: return []
-    return []
+    """Public, non-fork repositories. Raises on failure, so errors are never cached."""
+    repos, page = [], 1
+    while True:
+        res = requests.get(
+            f"https://api.github.com/users/{username}/repos",
+            params={"sort": "updated", "per_page": 100, "page": page}, timeout=15)
+        if res.status_code == 404:
+            raise ValueError(f"GitHub user '{username}' was not found.")
+        if res.status_code in (403, 429):
+            raise ValueError("GitHub rate limit reached. Try again later.")
+        res.raise_for_status()
+        batch = res.json()
+        repos += [{"name": r["name"], "desc": r["description"], "lang": r["language"],
+                   "url": r["html_url"]} for r in batch if not r["fork"]]
+        if len(batch) < 100:
+            return repos
+        page += 1
 
-def get_best_model():
-    try:
-        models = [m.name for m in genai.list_models() if 'generateContent' in m.supported_generation_methods]
-        for m in ["models/gemini-1.5-flash", "gemini-1.5-flash"]:
-            if m in models: return m
-        return models[0] if models else None
-    except: return "gemini-pro"
+def build_prompt(repos, jd_text):
+    return (
+        "Select the 3 projects that best match the job description and write resume bullets.\n"
+        "Use only facts in the project data. Never invent metrics, tools or results; "
+        "write [add metric] where a number would help.\n"
+        "For each project return: PROJECT: [Name] WHY: [Reason] BULLETS: [STAR bullets]\n\n"
+        f"PROJECTS:\n{json.dumps(repos)}\n\nJOB DESCRIPTION:\n{jd_text}")
+
+def generate_analysis(api_key, model, prompt):
+    client = genai.Client(api_key=api_key)
+    text = client.models.generate_content(model=model, contents=prompt).text
+    if not text:
+        raise ValueError("The model returned no text. Try again or change the model.")
+    return text
 
 # --- CORE UI COMPONENTS ---
 def render_sidebar():
@@ -129,6 +146,7 @@ def render_sidebar():
         st.divider()
         st.session_state.gh_user = st.text_input("GitHub Username", value=st.session_state.get('gh_user', ''))
         st.session_state.api_key = st.text_input("Gemini API Key", type="password")
+        st.session_state.model = st.text_input("Gemini Model", value=DEFAULT_MODEL)
         st.divider()
         st.markdown("### Guidance")
         st.info("Run `streamlit run app.py` to launch this dashboard locally.")
@@ -145,7 +163,7 @@ def main():
     # Global Metrics Calculation
     total_apps = len(db_list)
     interviews = len([x for x in db_list if x.get('Status') == 'Interviewing'])
-    avg_match = sum([x.get('Match', 0) for x in db_list]) / total_apps if total_apps > 0 else 0
+    avg_match = sum([x.get('Match') or 0 for x in db_list]) / total_apps if total_apps > 0 else 0
 
     # Layout: Metrics Header
     m1, m2, m3 = st.columns(3)
@@ -202,7 +220,7 @@ def main():
                     "Status": st.column_config.SelectboxColumn("Status", options=["Applied", "Interviewing", "Offered", "Rejected", "Archived"]),
                     "Date": st.column_config.DateColumn("Applied Date", format="YYYY-MM-DD")
                 },
-                use_container_width=True,
+                width="stretch",
                 num_rows="dynamic",
                 key="pipeline_editor"
             )
@@ -210,8 +228,10 @@ def main():
             if st.button("Commit Changes to Database"):
                 # FIX: Convert back to string before saving to JSON
                 final_df = edited_df.copy()
-                if "Date" in final_df.columns:
-                    final_df["Date"] = final_df["Date"].astype(str)
+                # Rows added in the grid can have empty cells.
+                final_df["Match"] = final_df["Match"].fillna(0).astype(int)
+                final_df["Date"] = final_df["Date"].fillna(datetime.now().date()).astype(str)
+                final_df = final_df.astype(object).where(final_df.notna(), None)
                 save_to_db(final_df.to_dict('records'))
                 st.rerun()
         else:
@@ -226,38 +246,42 @@ def main():
         with col_in:
             st.markdown("### Opportunity Analysis")
             jd_text = st.text_area("Paste Target Job Description", height=400, placeholder="Identify core competencies...")
-            analyze_btn = st.button("Execute Portfolio Analysis", type="primary", use_container_width=True)
+            analyze_btn = st.button("Execute Portfolio Analysis", type="primary", width="stretch")
 
         with col_out:
             st.markdown("### Tailored Output")
             if analyze_btn:
                 if not st.session_state.get('api_key') or not st.session_state.get('gh_user'):
                     st.error("Missing Credentials in Sidebar")
+                elif not jd_text.strip():
+                    st.error("Paste a job description first")
                 else:
                     with st.status("Initializing Strategic Match...", expanded=True) as status_box:
-                        st.write("📡 Fetching GitHub Repositories...")
-                        repos = fetch_github_data(st.session_state.gh_user)
-                        
-                        st.write("🧠 Contextualizing with Gemini 1.5...")
-                        genai.configure(api_key=st.session_state.api_key)
-                        model_name = get_best_model()
-                        model = genai.GenerativeModel(model_name)
-                        
-                        prompt = f"Analyze these projects: {json.dumps(repos)} against this JD: {jd_text}. Select top 3. Return format: PROJECT: [Name] WHY: [Reason] BULLETS: [Bullets]"
-                        
-                        response = model.generate_content(prompt)
-                        status_box.update(label="Analysis Complete!", state="complete", expanded=False)
-                    
-                    st.session_state.current_analysis = response.text
-                    st.markdown(response.text)
+                        try:
+                            st.write("📡 Fetching GitHub Repositories...")
+                            repos = fetch_github_data(st.session_state.gh_user.strip())
+                            if not repos:
+                                raise ValueError("This GitHub user has no public repositories.")
+                            st.write(f"🧠 Matching {len(repos)} repositories with Gemini...")
+                            st.session_state.current_analysis = generate_analysis(
+                                st.session_state.api_key, st.session_state.model,
+                                build_prompt(repos, jd_text))
+                            status_box.update(label="Analysis Complete!", state="complete", expanded=False)
+                        except Exception as e:
+                            st.session_state.pop('current_analysis', None)
+                            status_box.update(label="Analysis failed", state="error")
+                            st.error(str(e))
 
-                    st.download_button(
-                        "📥 Export Strategy Brief (.md)",
-                        data=response.text,
-                        file_name=f"Strategy_Brief_{datetime.now().strftime('%Y%m%d')}.md",
-                        use_container_width=True
-                    )
-            elif 'current_analysis' not in st.session_state:
+            # Kept in session state, so the export click (a rerun) doesn't clear it.
+            if 'current_analysis' in st.session_state:
+                st.markdown(st.session_state.current_analysis)
+                st.download_button(
+                    "📥 Export Strategy Brief (.md)",
+                    data=st.session_state.current_analysis,
+                    file_name=f"Strategy_Brief_{datetime.now().strftime('%Y%m%d')}.md",
+                    width="stretch"
+                )
+            elif not analyze_btn:
                 st.info("Awaiting input for strategic alignment...")
 
 if __name__ == "__main__":
