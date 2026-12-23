@@ -1,8 +1,8 @@
 # Portfolio ETL: AI-Powered Career Pipeline
 
-A local, zero-dependency machine learning application and Streamlit dashboard designed to automate the extraction, transformation, and loading of job application data and portfolio alignment. 
+A local application and Streamlit dashboard designed to automate the extraction, transformation, and loading of job application data and portfolio alignment. 
 
-By implementing an **LLM-driven matching strategy** using the Gemini 1.5 Flash model, this engine effectively bypasses the manual bottleneck of tailoring resumes, dynamically generating JD-specific STAR bullet points from live GitHub repository metadata.
+By implementing an **LLM-driven matching strategy** using the Gemini Flash model, this engine effectively bypasses the manual bottleneck of tailoring resumes, dynamically generating JD-specific STAR bullet points from live GitHub repository metadata.
 
 ## The Application Bottleneck
 When applying for advanced data science and engineering roles, submitting a static, generalized resume results in low ATS matching scores. 
@@ -13,24 +13,24 @@ Traditional application pipelines require candidates to manually cross-reference
 To force a perfect alignment between a candidate's technical history and the target job, this architecture applies an Extract, Transform, Load (ETL) methodology to career management:
 
 * **Extract:** The engine hits the GitHub REST API to pull down live repository names, descriptions, and primary languages.
-* **Transform:** The Gemini inference engine cross-references the candidate's GitHub metadata against the pasted Job Description. It isolates the top two matching projects and dynamically generates tailored STAR-method bullet points utilizing the exact keywords found in the JD.
+* **Transform:** The Gemini inference engine cross-references the candidate's GitHub metadata against the pasted Job Description. It selects the top three matching projects and dynamically generates tailored STAR-method bullet points utilizing the exact keywords found in the JD.
 * **Load:** The final tailored outputs are formatted into a downloadable Markdown artifact, and the application metadata (Company, Role, Date, Status) is written to a local, secure flat-file database.
 
 ## Core Capabilities
-Built to run completely locally, the application ensures 100% data privacy for the user's career tracker.
+Built to run completely locally, the application keeps the job tracker in a file on your computer. The matcher sends the job description and your public GitHub repo metadata to Gemini.
 
 | Feature | Execution Strategy | Output |
 | :--- | :--- | :--- |
 | **Pipeline Tracking** | Flat-file JSON database | Dynamic Streamlit Dataframe |
 | **Portfolio Sync** | `requests` to GitHub REST API | Cached repository metadata list |
-| **AI Matchmaker** | Google GenAI SDK (Gemini 1.5 Flash) | JD-aligned project selection |
+| **AI Matchmaker** | Google GenAI SDK (Gemini Flash) | JD-aligned project selection |
 | **Resume Tailoring** | Zero-shot LLM prompting | Downloadable `.md` text stream |
 
 ---
 
 ## Tech Stack & Architecture
 * **Frontend & Routing:** `streamlit`, `pandas`
-* **Machine Learning / AI:** `google-genai` (Gemini 1.5 Flash)
+* **Machine Learning / AI:** `google-genai` (Gemini Flash)
 * **Data Engineering:** `requests` (GitHub API), `json`, `os`
 * **Local Infrastructure:** VS Code environment, local JSON storage
 
@@ -44,13 +44,16 @@ You can initialize the engine using your local terminal:
 
 ```bash
 # 1. Clone the repository
-git clone [https://github.com/](https://github.com/)<YOUR-GITHUB-USERNAME>/portfolio-etl.git
+git clone https://github.com/josethomas568/portfolio-etl.git
 cd portfolio-etl
 
 # 2. Install dependencies
-pip install streamlit google-genai requests pandas
+pip install -r requirements.txt
 
 # 3. Launch the Streamlit server
 streamlit run app.py
+```
+
+Paste a Gemini API key in the sidebar. To use a different model, change it there or set `GEMINI_MODEL`.
 
 Developed by Jose Thomas as a demonstration of LLM integration, automated data pipelines, and intelligent career management using Google AI Studio.
